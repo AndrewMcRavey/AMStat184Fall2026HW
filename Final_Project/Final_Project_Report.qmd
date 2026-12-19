@@ -1,0 +1,202 @@
+---
+title: "Renewable electricity and CO2 emissions across countries, 2022"
+author: "Andrew McRavey ID# 987628065"
+format:
+  pdf:
+    toc: false
+    number-sections: false
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+```{r}
+#| include: false
+
+source("Final_Project_Code.R")
+```
+
+
+## Question and data
+
+**Scientific question:** In 2022, was a higher renewable-electricity share associated with lower CO2 emissions per person? I expected a **negative** association because renewables can replace fossil-fuel generation.
+
+### Data sources
+
+Both country-level datasets are from Our World in Data and cover 2022.
+
+| Dataset | Fields used | Role in the analysis |
+|:--------------------------|:---------------------------|:--------------------------|
+| OWID CO2 and greenhouse gas emissions data [1] | ISO code, year, country, population, CO2 per capita | Supplies the emissions measure |
+| OWID energy data [2] | ISO code, year, country, share of electricity from renewables | Supplies the renewable-electricity measure |
+
+The extracts are `owid_co2_2022.csv` and `owid_energy_2022.csv`, stored in the project's GitHub repository (`AndrewMcRavey/AMStat184Fall2026HW`, folder `Final_Project/data`).
+
+### Variables
+
+Each observation is one country. The join matched `r nrow(joined)` countries; `r nrow(countries)` remain after removing missing values.
+
+- **CO2 per person:** territorial fossil-fuel and industry emissions, in tonnes per person.
+- **Renewable share:** percent of electricity generated from renewables (0–100%).
+
+Both measures are rates, allowing comparisons across countries of different sizes.
+
+## Data wrangling
+
+I retain rows with three-letter ISO country codes to remove aggregates. I check for missing values, duplicate countries, incorrect years, and invalid values.
+
+### Matching
+
+I join by ISO code and year, retaining both country-name fields for checking.```{r}
+#| echo: true
+#| eval: false
+joined <- inner_join(co2, energy, by = c("iso_code", "year"),
+                     relationship = "one-to-one")
+```
+
+The one-to-one join prevents duplicate matches. I also check which countries are absent from either file:
+
+```{r}
+knitr::kable(audit, col.names = c("Check", "Result"), align = c("l", "r"))
+```
+
+### Data transformation
+
+Because some countries lack one of the measures, I exclude those records from the regression dataset.
+
+```{r}
+#| echo: true
+#| eval: false
+countries <- joined |>
+  filter(!is.na(co2_per_capita), !is.na(renewables_share_elec)) |>
+  transmute(iso_code, year, country = co2_country,
+            renewables_pct = renewables_share_elec,
+            co2_pc = co2_per_capita)
+```
+
+## EDA
+
+These summaries cover all `r nrow(countries)` countries in the analysis. Renewable shares range from `r fmt(min(countries$renewables_pct), 1)`% to `r fmt(max(countries$renewables_pct), 1)`%; emissions range from `r fmt(min(countries$co2_pc), 2)` to `r fmt(max(countries$co2_pc), 1)` tonnes per person.
+
+```{r}
+st <- summary_table
+st[, -1] <- lapply(st[, -1], function(x) formatC(x, digits = 2, format = "f"))
+knitr::kable(st, align = c("l", "r", "r", "r", "r"))
+```
+
+```{r}
+#| label: fig-dist
+#| fig-cap: "Distributions across all countries. The panels use different horizontal units and show country counts."
+#| fig-width: 5.5
+#| fig-height: 2.5
+#| out-width: 82%
+p_distributions
+```
+
+CO2 per person is strongly right-skewed (mean: `r fmt(mean(countries$co2_pc), 2)`; median: `r fmt(median(countries$co2_pc), 2)`). Renewable shares span the full range; `r sum(countries$renewables_pct == 100)` countries use renewables for all electricity. I retain the highest-emitting country, `r examples$country[1]` (`r fmt(examples$co2_pc[1], 1)` tonnes per person; `r fmt(examples$renewables_pct[1], 1)`% renewable), rather than excluding it solely as an extreme value.
+
+```{r}
+#| label: fig-scatter
+#| fig-cap: "Renewable share of electricity and CO2 per person. Each dot represents one country."
+#| fig-width: 5.5
+#| fig-height: 2.8
+#| out-width: 82%
+p_scatter
+```
+
+The scatterplot suggests a negative association, but emissions vary widely among countries with similar renewable shares. I compare the linear model with a log-scale model because emissions are right-skewed.
+
+## Modeling
+
+I model CO2 per person (**outcome**) against renewable share (**predictor**) using all `r nrow(countries)` countries, with equal weight for each country.
+
+```{r}
+#| echo: true
+#| eval: false
+fit_co2 <- lm(co2_pc ~ renewables_pct, data = countries)
+```
+
+```{r}
+#| label: fig-model
+#| fig-cap: "The fitted line describes the linear pattern."
+#| fig-width: 5.5
+#| fig-height: 2.8
+#| out-width: 82%
+p_model
+```
+
+The labels identify the highest-emitting country and two countries with 100% renewable electricity but different emissions: `r ex_val("QAT", "country")`, `r ex_val("ISL", "country")`, and `r ex_val("NPL", "country")`.
+
+The fitted equation is:
+
+$$
+\widehat{\text{CO}_2\text{ per person}} = `r fmt(coef(fit_co2)[1], 2)` + (`r fmt(coef(fit_co2)[2], 3)`)\,(\text{Renewable share, \%}).
+$$
+
+**Interpretation: An additional 10 percentage points of renewable electricity is associated with about `r fmt(abs(coef(fit_co2)[2]) * 10, 2)` fewer tonnes of CO2 per person in the fitted line.**
+
+The intercept represents 0% renewable electricity. The line predicts zero emissions at about `r fmt(-coef(fit_co2)[1] / coef(fit_co2)[2], 0)`% renewables, so it should not be extrapolated beyond the observed 0–100% range.
+
+Below are some quality checks for the linear model:
+
+- **R² = `r fmt(summary(fit_co2)$r.squared, 3)`:** renewable share explains `r fmt(100 * summary(fit_co2)$r.squared, 1)`% of emissions variation.
+- **RMSE = `r fmt(sqrt(mean(residuals(fit_co2)^2)), 2)` tonnes per person:** large relative to the median (`r fmt(median(countries$co2_pc), 2)` tonnes).
+- **Correlation = `r fmt(cor(countries$renewables_pct, countries$co2_pc), 2)`:** weak and negative.
+- **Log model R² = `r fmt(summary(fit_log)$r.squared, 3)`:** similar to the linear model.
+
+Overall, renewable share alone explains little of the variation in emissions; other factors or a more complex relationship may matter.
+
+## Optional: Model check
+
+A residual is a country's observed CO2 per person minus its fitted value.
+
+```{r}
+#| label: fig-resid
+#| fig-cap: "Checks using all countries. The large positive residuals are visible in both panels."
+#| fig-subcap:
+#|   - "Residuals versus fitted values"
+#|   - "Normal Q-Q plot"
+#| layout-ncol: 2
+#| fig-width: 5.5
+#| fig-height: 2.4
+#| out-width: 82%
+p_resid_fitted
+p_qq
+```
+
+A few high-emitting countries have large positive residuals. The Q-Q plot departs from normality in its upper tail, and residual spread varies across fitted values. Results are therefore interpreted descriptively, not through normal-error inference.
+
+### Further notes on the model
+
+```{r}
+lr <- largest_residuals
+lr$renewables_pct <- fmt(lr$renewables_pct, 1)
+lr$co2_pc <- fmt(lr$co2_pc, 1)
+lr$fitted_co2_pc <- fmt(lr$fitted_co2_pc, 1)
+lr$residual <- fmt(lr$residual, 1)
+knitr::kable(lr, align = c("l", "r", "r", "r", "r"),
+             col.names = c("Country", "Renewable %", "Observed CO2", "Fitted CO2", "Residual (t)"))
+```
+
+For `r largest_residuals$country[1]`, predicted emissions are `r fmt(largest_residuals$fitted_co2_pc[1], 1)` tonnes per person versus `r fmt(largest_residuals$co2_pc[1], 1)` observed, a residual of `r fmt(largest_residuals$residual[1], 1)` tonnes. The overall trend does not describe every country well.
+
+## Findings and conclusion
+
+The negative association was supported, but it was **weak**: the model explains only `r fmt(100 * summary(fit_co2)$r.squared, 1)`% of emissions variation. Renewable share alone does not identify which countries emit the most per person. For example, `r ex_val("ISL", "country")` and `r ex_val("NPL", "country")` have (almost) 100% renewable electricity but emit `r fmt(ex_val("ISL", "co2_pc"), 1)` and `r fmt(ex_val("NPL", "co2_pc"), 1)` tonnes per person. `r ex_val("QAT", "country")` has only `r fmt(ex_val("QAT", "renewables_pct"), 1)`% renewable electricity and emits `r fmt(ex_val("QAT", "co2_pc"), 1)` tonnes. Thus, countries with similar renewable shares can have very different emissions.
+
+## Limits of the conclusion
+
+- **Limited predictors:** The model measures renewable electricity only; energy use, transport, heating, industry, fossil-fuel production, income, climate, and population density are not included.
+- **One year:** The 2022 country comparison cannot show whether increasing renewables reduces a country's emissions over time. Trade also means emissions are counted where goods are produced.
+- **Model limits:** Emissions are right-skewed and cannot be negative, unlike predictions from an unbounded linear model. The line is only a summary within the observed range.
+
+## Reproducibility
+
+The separate R script reads the two CSV files (downloading them from the project repository if they are not already in the folder), runs the checks, fits the models, and creates tables in `results/`. The report computes its displayed values from the data. To reproduce it, keep the QMD and the script in the same folder (the CSV files are downloaded automatically if absent); install `dplyr`, `ggplot2`, and `knitr`; then render the QMD.
+
+## Data Resources
+
+[1] Our World in Data. CO2 and Greenhouse Gas Emissions data, 2022. <https://ourworldindata.org/grapher/co-emissions-per-capita>
+
+[2] Our World in Data. Energy data, 2022. <https://ourworldindata.org/grapher/electricity-mix?source=renewables&metric=share_of_generation&frequency=annual>
